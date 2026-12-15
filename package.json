@@ -1,0 +1,24 @@
+{
+  "name": "checkin-all",
+  "version": "1.0.0",
+  "description": "每日自动签到领积分（独立 CLI， fork 自 dsh-checkin-all，去除 dsh 插件耦合）：MiniMax Code、WPS 灵犀、百度 DuMate、AStudio、Qoder、Trae、豆包、华为 CodeArts、腾讯 WorkBuddy、商汤小浣熊、天翼 AI、OfficeAce + Epic 免费游戏提醒，凭据从本机 App 自动读，多账号，自定义签到服务。",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "checkin-all": "bin/checkin-all.js"
+  },
+  "files": [
+    "bin",
+    "lib"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AIcivilization/dsh-checkin-all.git"
+  }
+}
