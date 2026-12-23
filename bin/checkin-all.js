@@ -3,8 +3,9 @@
 //
 //   checkin-all status              所有服务：登录状态 + 本周签到表 + 连续天数
 //   checkin-all checkin [服务]      立刻签到（--dry 只看不领）；不指定服务就全签
-//   checkin-all login [服务]        登录（minimax、epic 设备码 / codearts、buddy 浏览器授权 / xiaohuanxiong、teleagent 弹窗口自登）
-//   checkin-all time 08:30          改自动签到时间
+//   checkin-all checkin [服务]      立刻签到（--dry 只看不领）；不指定服务就全签
+//   checkin-all login [服务]        登录（minimax、epic 设备码 / codearts、buddy 浏览器授权 / xiaohuanxiong、teleagent、lingxi 弹窗口自登）
+//   checkin-all prune [服务]        列出凭据已失效的账号；加 --yes 真的删除
 //   checkin-all on | off            开 / 关自动签到
 //   checkin-all cron                给系统 crontab 用的静默签到
 //
@@ -16,6 +17,7 @@
 import { Runner } from '../lib/runner.js'
 import { loadConfig, loadState, saveConfig, providerConfig } from '../lib/store.js'
 import { setManual, getManual, loadSecrets, addAccount, listAccounts } from '../lib/checkin-secrets.js'
+import { prunePlan, applyPrune, isAuthFail } from '../lib/prune.js'
 
 const argv = process.argv.slice(2)
 const command = (argv[0] || 'status').toLowerCase()
@@ -73,6 +75,9 @@ async function main() {
       console.log(`自动签到：${own.enabled ? `每天 ${own.time}` : '已关闭'}${meta.timeZoneMode === 'fixed' ? `（按 ${meta.timeZone} 算日期）` : ''}`)
       console.log(`连续 ${ps.streak || 0} 天`)
       if (ps.lastAttempt) console.log(`最近一次：${ps.lastAttempt.message}`)
+      // 死账号提示：凭据失效类失败的账号只会在日志里日复一日地刷 401，值得主动提醒清理
+      const deadCount = Object.values(ps.accounts || {}).filter(isAuthFail).length
+      if (deadCount) console.log(`  ⚠ ${deadCount} 个账号凭据已失效：checkin-all prune ${meta.id} --yes 清理`)
       if (account.loggedIn) {
         try {
           const panel = await runner.panel(meta.id)
@@ -117,7 +122,9 @@ async function main() {
     if (info.mode === 'browser-window') {
       // 弹窗口自登的服务：插件自己拉起了窗口，不需要用户去复制网址
       console.log(`已弹出登录窗口：${info.verificationUri}`)
-      console.log('在窗口里用手机验证码或微信扫码登录，登完窗口会自动关掉、凭据自动保存。')
+      console.log(target === 'lingxi'
+        ? '在窗口里登录 WPS 账号（扫码或验证码都行），登完窗口会自动关掉、凭据自动保存。'
+        : '在窗口里用手机验证码或微信扫码登录，登完窗口会自动关掉、凭据自动保存。')
     } else {
       console.log(`在浏览器打开：${info.verificationUri}`)
     }
@@ -133,6 +140,7 @@ async function main() {
     else if (target === 'buddy') console.log(`登录成功，${result.product || 'WorkBuddy'} 凭据已保存`)
     else if (target === 'xiaohuanxiong') console.log(`登录成功，小浣熊凭据已保存（${result.account || '账号'}，当前 ${result.points ?? '?'} 积分）`)
     else if (target === 'teleagent') console.log(`登录成功，TeleAgent 凭据已保存（${result.account || '账号'}，当前 ${result.points ?? '?'} 积分）`)
+    else if (target === 'lingxi') console.log('登录成功，灵犀 wps_sid 已保存（长期凭证，日常使用自动续期）')
     else console.log(`登录成功，凭据已写回 MiniMax Code（${result.expiresAt} 过期）`)
     return
   }
@@ -247,6 +255,43 @@ async function main() {
     return
   }
 
+
+  if (command === 'prune' || command === '清理') {
+    const apply = flags.has('--yes') || flags.has('-y')
+    // 可选指定服务（id / 短名都行）；不给就扫全部
+    const target = findProvider(rest[0])
+    if (rest[0] && !target) {
+      console.error(`不认识的服务：${rest[0]}`)
+      process.exitCode = 2
+      return
+    }
+    const ids = target ? [target.id] : metas.map(m => m.id)
+    const plan = await prunePlan(ids, { metaOf: (id) => metas.find(m => m.id === id) || { id, short: id } })
+    const withDead = plan.filter(p => p.entries.length)
+    if (!withDead.length) {
+      console.log('没有发现凭据失效的账号')
+      return
+    }
+    let total = 0
+    for (const { short, entries } of withDead) {
+      console.log(`${short}：${entries.length} 个失效账号`)
+      for (const e of entries) {
+        total += 1
+        const day = e.at ? e.at.slice(0, 10) : '?'
+        const scope = e.accountId ? '' : '（本机 App 登录，只能去 App 里退出）'
+        console.log(`  ${e.label.padEnd(8)} ${day}  ${e.message}${scope}`)
+      }
+    }
+    if (!apply) {
+      console.log(`\n共 ${total} 个。确认无误后执行：checkin-all prune${rest[0] ? ` ${rest[0]}` : ''} --yes`)
+      return
+    }
+    const { removed, skipped } = await applyPrune(withDead)
+    for (const r of removed) console.log(`已删除 ${r.provider} ${r.label}`)
+    for (const s of skipped) console.log(`跳过 ${s.provider} ${s.label}：${s.reason}`)
+    console.log(`清理完成：删除 ${removed.length} 个，跳过 ${skipped.length} 个`)
+    return
+  }
   if (command === 'unset' || command === '删配置') {
     const provider = rest[0]
     if (!provider) {
@@ -262,7 +307,8 @@ async function main() {
   console.log(`用法：
   checkin-all status              所有服务：登录状态 + 本周签到表
   checkin-all checkin [服务]      立刻签到（--dry 只看不领）
-  checkin-all login [服务]        登录（minimax、epic 设备码 / codearts、buddy 浏览器授权 / xiaohuanxiong、teleagent 弹窗口自登）
+  checkin-all login [服务]        登录（minimax、epic 设备码 / codearts、buddy 浏览器授权 / xiaohuanxiong、teleagent、lingxi 弹窗口自登）
+  checkin-all prune [服务]        列出凭据已失效的账号；加 --yes 真的删除
   checkin-all set <服务> <值>     手动配置凭据（lingxi/dumate/astudio/trae/codearts/buddy/xiaohuanxiong/teleagent）
   checkin-all unset <服务>        删除某个服务的手动凭据
   checkin-all time 08:30          改自动签到时间
@@ -278,7 +324,7 @@ main().catch((error) => {
     console.error('MiniMax 登录状态没了，跑一次：checkin-all login')
   }
   if (error.code === 'LINGXI_NOT_LOGGED_IN' || error.code === 'LINGXI_NO_COOKIE_DB') {
-    console.error('灵犀没登录：打开 WPS 灵犀 App 登录一次')
+    console.error('灵犀没登录：checkin-all login lingxi 网页登录（无 App 的机器），或打开 WPS 灵犀 App 登录一次')
   }
   if (error.code === 'ASTUDIO_NOT_LOGGED_IN' || error.code === 'ASTUDIO_SESSION_EXPIRED') {
     console.error('AStudio 没登录或登录失效：打开 AStudio App 登录一次')
